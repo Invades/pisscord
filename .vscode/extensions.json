@@ -1,0 +1,6 @@
+{
+  "recommendations": [
+    "xmake-io.xmake-vscode",
+    "llvm-vs-code-extensions.vscode-clangd"
+  ]
+}

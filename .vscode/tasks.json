@@ -1,0 +1,70 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Configure debug",
+      "type": "process",
+      "command": "xmake",
+      "args": ["f", "-m", "debug", "-y"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Build debug",
+      "type": "process",
+      "command": "xmake",
+      "args": ["build", "phoenix"],
+      "dependsOn": ["Configure debug", "Generate compile commands"],
+      "dependsOrder": "sequence",
+      "group": {"kind": "build", "isDefault": true},
+      "problemMatcher": ["$msCompile", "$gcc"]
+    },
+    {
+      "label": "Configure release",
+      "type": "process",
+      "command": "xmake",
+      "args": ["f", "-m", "release", "-y"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Build release",
+      "type": "process",
+      "command": "xmake",
+      "args": ["build", "phoenix"],
+      "dependsOn": ["Configure release", "Generate compile commands"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "problemMatcher": ["$msCompile", "$gcc"]
+    },
+    {
+      "label": "Generate compile commands",
+      "type": "process",
+      "command": "xmake",
+      "args": ["project", "-k", "compile_commands", "${workspaceFolder}/build"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Check formatting",
+      "type": "process",
+      "command": "xmake",
+      "args": ["lua", "${workspaceFolder}/scripts/style.lua", "check"],
+      "group": "test",
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "Format sources",
+      "type": "process",
+      "command": "xmake",
+      "args": ["lua", "${workspaceFolder}/scripts/style.lua", "format"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Lint sources",
+      "type": "process",
+      "command": "xmake",
+      "args": ["lua", "${workspaceFolder}/scripts/style.lua", "lint"],
+      "dependsOn": "Generate compile commands",
+      "group": "test",
+      "problemMatcher": ["$gcc"]
+    }
+  ]
+}
