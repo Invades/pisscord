@@ -12,9 +12,13 @@ set_exceptions("no-cxx")
 set_warnings("allextra", "error")
 add_rules("mode.debug", "mode.release")
 
+includes("packages/dobby.lua")
+add_requires("dobby 2026.12.06", {system = false, configs = {shared = false}})
+
 target("phoenix")
     set_kind("shared")
     add_files("src/*.cpp")
+    add_packages("dobby")
     add_headerfiles("include/(phoenix/*.h)")
     add_includedirs("include", {public = true})
     add_includedirs("src")
