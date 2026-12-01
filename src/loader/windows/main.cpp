@@ -1,6 +1,9 @@
 #include <Windows.h>
 
 #include <TlHelp32.h>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
 #include <phoenix/api.h>
 
 namespace
@@ -13,21 +16,9 @@ constexpr unsigned int kExportNameCapacity = 64;
 constexpr DWORD kMaximumPeHeaderOffset = 1024 * 1024;
 constexpr DWORD kMaximumExportCount = 4096;
 
-enum class Mode {
-    automatic,
-    launch,
-    attach,
-};
-
 enum class ParseResult {
     success,
     exit_success,
-    error,
-};
-
-enum class ArgumentResult {
-    value,
-    end,
     error,
 };
 
@@ -46,62 +37,32 @@ enum class RemoteInitializeResult {
 };
 
 struct Config {
-    Mode mode;
     wchar_t discord_path[kPathCapacity];
     wchar_t library_path[kPathCapacity];
 };
 
 Config g_config;
-wchar_t g_token[kPathCapacity];
 wchar_t g_scratch_path[kPathCapacity];
 wchar_t g_command_line[kPathCapacity + 3];
 
-unsigned int wide_length(const wchar_t *text)
-{
-    unsigned int length = 0;
-    while (text[length] != L'\0') {
-        ++length;
-    }
-    return length;
-}
-
-unsigned int narrow_length(const char *text)
-{
-    unsigned int length = 0;
-    while (text[length] != '\0') {
-        ++length;
-    }
-    return length;
-}
-
 bool copy_wide(wchar_t *destination, unsigned int capacity, const wchar_t *source)
 {
-    volatile wchar_t *output = destination;
-    unsigned int index = 0;
-    while (source[index] != L'\0') {
-        if (index + 1 >= capacity) {
-            return false;
-        }
-        output[index] = source[index];
-        ++index;
+    const auto length = std::wcslen(source);
+    if (length >= capacity) {
+        return false;
     }
-    output[index] = L'\0';
+    std::wmemcpy(destination, source, length + 1);
     return true;
 }
 
 bool append_wide(wchar_t *destination, unsigned int capacity, const wchar_t *suffix)
 {
-    volatile wchar_t *output = destination;
-    const unsigned int start = wide_length(destination);
-    unsigned int index = 0;
-    while (suffix[index] != L'\0') {
-        if (start + index + 1 >= capacity) {
-            return false;
-        }
-        output[start + index] = suffix[index];
-        ++index;
+    const auto start = std::wcslen(destination);
+    const auto length = std::wcslen(suffix);
+    if (start >= capacity || length >= capacity - start) {
+        return false;
     }
-    output[start + index] = L'\0';
+    std::wmemcpy(destination + start, suffix, length + 1);
     return true;
 }
 
@@ -113,90 +74,17 @@ bool wide_equal(const wchar_t *left, const wchar_t *right)
 void write_text(const char *text)
 {
     DWORD written = 0;
-    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, narrow_length(text), &written, nullptr);
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, static_cast<DWORD>(std::strlen(text)),
+              &written, nullptr);
 }
 
 void write_error(const char *message, DWORD error)
 {
-    char digits[11];
-    unsigned int count = 0;
-    do {
-        digits[count++] = static_cast<char>('0' + (error % 10));
-        error /= 10;
-    } while (error != 0 && count < sizeof(digits));
-
+    char details[48];
+    std::snprintf(details, sizeof(details), " (Windows error %lu)\r\n", error);
     write_text("error: ");
     write_text(message);
-    write_text(" (Windows error ");
-    while (count != 0) {
-        --count;
-        char character[2] = {digits[count], '\0'};
-        write_text(character);
-    }
-    write_text(")\r\n");
-}
-
-ArgumentResult next_argument(const wchar_t *&cursor, wchar_t *argument, unsigned int capacity)
-{
-    while (*cursor == L' ' || *cursor == L'\t') {
-        ++cursor;
-    }
-    if (*cursor == L'\0') {
-        return ArgumentResult::end;
-    }
-
-    bool quoted = false;
-    unsigned int length = 0;
-    while (*cursor != L'\0') {
-        if (!quoted && (*cursor == L' ' || *cursor == L'\t')) {
-            break;
-        }
-
-        unsigned int slash_count = 0;
-        while (*cursor == L'\\') {
-            ++slash_count;
-            ++cursor;
-        }
-        if (*cursor == L'"') {
-            for (unsigned int index = 0; index < slash_count / 2; ++index) {
-                if (length + 1 >= capacity) {
-                    return ArgumentResult::error;
-                }
-                argument[length++] = L'\\';
-            }
-
-            if ((slash_count & 1U) != 0) {
-                if (length + 1 >= capacity) {
-                    return ArgumentResult::error;
-                }
-                argument[length++] = L'"';
-            } else {
-                quoted = !quoted;
-            }
-            ++cursor;
-            continue;
-        }
-
-        while (slash_count != 0) {
-            if (length + 1 >= capacity) {
-                return ArgumentResult::error;
-            }
-            argument[length++] = L'\\';
-            --slash_count;
-        }
-        if (*cursor == L'\0') {
-            break;
-        }
-        if (length + 1 >= capacity) {
-            return ArgumentResult::error;
-        }
-        argument[length++] = *cursor++;
-    }
-    if (quoted) {
-        return ArgumentResult::error;
-    }
-    argument[length] = L'\0';
-    return ArgumentResult::value;
+    write_text(details);
 }
 
 bool normalize_path(wchar_t *path)
@@ -230,72 +118,33 @@ bool default_library_path(wchar_t *path)
     return append_wide(path, kPathCapacity, L"phoenix.dll");
 }
 
-ParseResult parse_config()
+ParseResult parse_config(int argc, wchar_t **argv)
 {
-    g_config.mode = Mode::automatic;
     if (!default_discord_path(g_config.discord_path) ||
         !default_library_path(g_config.library_path)) {
         write_text("error: could not determine the default Discord or Phoenix path\r\n");
         return ParseResult::error;
     }
 
-    const wchar_t *cursor = GetCommandLineW();
-    if (next_argument(cursor, g_token, kPathCapacity) != ArgumentResult::value) {
-        write_text("error: could not parse the command line\r\n");
-        return ParseResult::error;
-    }
-
-    bool mode_selected = false;
-    ArgumentResult argument_result = ArgumentResult::end;
-    while ((argument_result = next_argument(cursor, g_token, kPathCapacity)) ==
-           ArgumentResult::value) {
-        if (wide_equal(g_token, L"--auto")) {
-            if (mode_selected) {
-                write_text("error: choose only one of --auto, --launch, or --attach\r\n");
+    for (int index = 1; index < argc; ++index) {
+        const wchar_t *argument = argv[index];
+        const bool client_path = wide_equal(argument, L"--discord");
+        if (client_path || wide_equal(argument, L"--library")) {
+            wchar_t *destination = client_path ? g_config.discord_path : g_config.library_path;
+            if (++index == argc || argv[index][0] == L'\0' ||
+                !copy_wide(destination, kPathCapacity, argv[index])) {
+                write_text("error: --discord and --library require a nonempty path shorter than "
+                           "1024 characters\r\n");
                 return ParseResult::error;
             }
-            g_config.mode = Mode::automatic;
-            mode_selected = true;
-        } else if (wide_equal(g_token, L"--launch")) {
-            if (mode_selected) {
-                write_text("error: choose only one of --auto, --launch, or --attach\r\n");
-                return ParseResult::error;
-            }
-            g_config.mode = Mode::launch;
-            mode_selected = true;
-        } else if (wide_equal(g_token, L"--attach")) {
-            if (mode_selected) {
-                write_text("error: choose only one of --auto, --launch, or --attach\r\n");
-                return ParseResult::error;
-            }
-            g_config.mode = Mode::attach;
-            mode_selected = true;
-        } else if (wide_equal(g_token, L"--discord")) {
-            if (next_argument(cursor, g_token, kPathCapacity) != ArgumentResult::value ||
-                g_token[0] == L'\0' || !copy_wide(g_config.discord_path, kPathCapacity, g_token)) {
-                write_text("error: --discord requires a path\r\n");
-                return ParseResult::error;
-            }
-        } else if (wide_equal(g_token, L"--library")) {
-            if (next_argument(cursor, g_token, kPathCapacity) != ArgumentResult::value ||
-                g_token[0] == L'\0' || !copy_wide(g_config.library_path, kPathCapacity, g_token)) {
-                write_text("error: --library requires a path\r\n");
-                return ParseResult::error;
-            }
-        } else if (wide_equal(g_token, L"--help") || wide_equal(g_token, L"-h")) {
-            write_text("phoenix-loader [--auto|--launch|--attach] [--discord PATH] "
-                       "[--library PATH]\r\n");
+        } else if (wide_equal(argument, L"--help") || wide_equal(argument, L"-h")) {
+            write_text("phoenix-loader [--discord PATH] [--library PATH]\r\n");
             return ParseResult::exit_success;
         } else {
             write_text("error: unknown command-line option; use --help for usage\r\n");
             return ParseResult::error;
         }
     }
-    if (argument_result == ArgumentResult::error) {
-        write_text("error: malformed or overlong command-line argument\r\n");
-        return ParseResult::error;
-    }
-
     if (!normalize_path(g_config.discord_path) || !normalize_path(g_config.library_path)) {
         write_text("error: a configured path is invalid or too long\r\n");
         return ParseResult::error;
@@ -442,7 +291,8 @@ bool find_process(const wchar_t *expected_path, DWORD *process_id)
     return false;
 }
 
-bool find_module(DWORD process_id, const wchar_t *expected_path, unsigned char **base)
+bool find_module(DWORD process_id, const wchar_t *expected, unsigned char **base,
+                 bool by_name = false)
 {
     HANDLE snapshot = INVALID_HANDLE_VALUE;
     for (unsigned int attempt = 0; attempt < 8; ++attempt) {
@@ -459,7 +309,7 @@ bool find_module(DWORD process_id, const wchar_t *expected_path, unsigned char *
     entry.dwSize = sizeof(entry);
     BOOL more = Module32FirstW(snapshot, &entry);
     while (more != FALSE) {
-        if (wide_equal(entry.szExePath, expected_path)) {
+        if (wide_equal(by_name ? entry.szModule : entry.szExePath, expected)) {
             *base = entry.modBaseAddr;
             CloseHandle(snapshot);
             return true;
@@ -481,36 +331,6 @@ const wchar_t *base_name(const wchar_t *path)
         }
     }
     return name;
-}
-
-bool find_module_by_name(DWORD process_id, const wchar_t *expected_name, unsigned char **base)
-{
-    HANDLE snapshot = INVALID_HANDLE_VALUE;
-    for (unsigned int attempt = 0; attempt < 8; ++attempt) {
-        snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process_id);
-        if (snapshot != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH) {
-            break;
-        }
-    }
-    if (snapshot == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    MODULEENTRY32W entry;
-    entry.dwSize = sizeof(entry);
-    BOOL more = Module32FirstW(snapshot, &entry);
-    while (more != FALSE) {
-        if (wide_equal(entry.szModule, expected_name)) {
-            *base = entry.modBaseAddr;
-            CloseHandle(snapshot);
-            return true;
-        }
-        entry.dwSize = sizeof(entry);
-        more = Module32NextW(snapshot, &entry);
-    }
-
-    CloseHandle(snapshot);
-    return false;
 }
 
 bool process_is_amd64(HANDLE process)
@@ -558,7 +378,7 @@ LPTHREAD_START_ROUTINE remote_system_procedure(DWORD process_id, const wchar_t *
     }
 
     unsigned char *remote_owner = nullptr;
-    if (!find_module_by_name(process_id, base_name(owner_path), &remote_owner)) {
+    if (!find_module(process_id, base_name(owner_path), &remote_owner, true)) {
         // A newly created suspended process has not necessarily published KernelBase in its
         // module list yet. System image mappings use the same boot-wide randomized address, so
         // the queued startup APC can use this process's address until the target publishes it.
@@ -575,7 +395,7 @@ LPTHREAD_START_ROUTINE remote_system_procedure(DWORD process_id, const wchar_t *
 
 bool write_remote_path(HANDLE process, const wchar_t *path, void **remote_path)
 {
-    const SIZE_T size = static_cast<SIZE_T>(wide_length(path) + 1) * sizeof(wchar_t);
+    const SIZE_T size = (std::wcslen(path) + 1) * sizeof(wchar_t);
     void *remote = VirtualAllocEx(process, nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (remote == nullptr) {
         return false;
@@ -593,7 +413,7 @@ bool write_remote_path(HANDLE process, const wchar_t *path, void **remote_path)
 bool inject_library(HANDLE process, DWORD process_id, unsigned char **remote_base)
 {
     unsigned char *conflicting_base = nullptr;
-    if (find_module_by_name(process_id, base_name(g_config.library_path), &conflicting_base)) {
+    if (find_module(process_id, base_name(g_config.library_path), &conflicting_base, true)) {
         SetLastError(ERROR_ALREADY_EXISTS);
         return false;
     }
@@ -650,7 +470,7 @@ bool read_remote(HANDLE process, const void *source, void *destination, SIZE_T s
 bool remote_string_equal(HANDLE process, const unsigned char *remote, DWORD rva, DWORD image_size,
                          const char *expected)
 {
-    const unsigned int length = narrow_length(expected);
+    const auto length = std::strlen(expected);
     if (length + 1 > kExportNameCapacity ||
         !image_range_is_valid(rva, static_cast<ULONGLONG>(length) + 1, image_size)) {
         return false;
@@ -882,8 +702,8 @@ int initialize_and_report(HANDLE process, unsigned char *remote_base, bool live_
     case PHOENIX_STATUS_THREAD_QUIESCE_FAILED:
         write_text("error: the client could not be paused safely.\r\n");
         return 6;
-    case PHOENIX_STATUS_PATCH_FAILED:
-        write_text("error: Windows rejected the patch.\r\n");
+    case PHOENIX_STATUS_HOOK_FAILED:
+        write_text("error: the Dobby hook could not be installed.\r\n");
         return 7;
     default:
         write_text("error: phoenix.dll returned an unknown initialization status.\r\n");
@@ -929,17 +749,14 @@ int attach(DWORD process_id)
 
 bool build_launch_command_line()
 {
-    volatile wchar_t *command_line = g_command_line;
-    const unsigned int path_length = wide_length(g_config.discord_path);
+    const auto path_length = std::wcslen(g_config.discord_path);
     if (path_length + 3 > sizeof(g_command_line) / sizeof(g_command_line[0])) {
         return false;
     }
-    command_line[0] = L'"';
-    for (unsigned int index = 0; index < path_length; ++index) {
-        command_line[index + 1] = g_config.discord_path[index];
-    }
-    command_line[path_length + 1] = L'"';
-    command_line[path_length + 2] = L'\0';
+    g_command_line[0] = L'"';
+    std::wmemcpy(g_command_line + 1, g_config.discord_path, path_length);
+    g_command_line[path_length + 1] = L'"';
+    g_command_line[path_length + 2] = L'\0';
     return true;
 }
 
@@ -948,7 +765,7 @@ bool parent_directory(const wchar_t *path, wchar_t *directory)
     if (!copy_wide(directory, kPathCapacity, path)) {
         return false;
     }
-    unsigned int length = wide_length(directory);
+    auto length = std::wcslen(directory);
     while (length != 0 && directory[length - 1] != L'\\' && directory[length - 1] != L'/') {
         --length;
     }
@@ -972,14 +789,8 @@ void stop_launched_process(HANDLE process, UINT exit_code)
 
 int launch()
 {
-    STARTUPINFOW startup;
-    PROCESS_INFORMATION process_info;
-    for (unsigned int index = 0; index < sizeof(startup); ++index) {
-        reinterpret_cast<volatile unsigned char *>(&startup)[index] = 0;
-    }
-    for (unsigned int index = 0; index < sizeof(process_info); ++index) {
-        reinterpret_cast<volatile unsigned char *>(&process_info)[index] = 0;
-    }
+    STARTUPINFOW startup{};
+    PROCESS_INFORMATION process_info{};
     startup.cb = sizeof(startup);
 
     wchar_t directory[kPathCapacity];
@@ -1053,9 +864,9 @@ int launch()
     return result;
 }
 
-int run()
+int run(int argc, wchar_t **argv)
 {
-    const ParseResult parse_result = parse_config();
+    const ParseResult parse_result = parse_config(argc, argv);
     if (parse_result == ParseResult::exit_success) {
         return 0;
     }
@@ -1077,26 +888,12 @@ int run()
 
     DWORD process_id = 0;
     const bool running = find_process(g_config.discord_path, &process_id);
-    if (g_config.mode == Mode::launch) {
-        if (running) {
-            write_text("error: Discord Phoenix is already running; use --attach or --auto.\r\n");
-            return 2;
-        }
-        return launch();
-    }
-    if (g_config.mode == Mode::attach) {
-        if (!running) {
-            write_text("error: Discord Phoenix is not running; use --launch or --auto.\r\n");
-            return 2;
-        }
-        return attach(process_id);
-    }
     return running ? attach(process_id) : launch();
 }
 
 } // namespace
 
-extern "C" void loader_entry()
+int wmain(int argc, wchar_t **argv)
 {
-    ExitProcess(static_cast<UINT>(run()));
+    return run(argc, argv);
 }

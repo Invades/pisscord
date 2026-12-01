@@ -18,6 +18,7 @@ add_requires("dobby 2026.12.06", {system = false, configs = {shared = false}})
 target("phoenix")
     set_kind("shared")
     add_files("src/*.cpp")
+    add_files("src/hooks/*.cpp")
     add_packages("dobby")
     add_headerfiles("include/(phoenix/*.h)")
     add_includedirs("include", {public = true})
@@ -31,36 +32,27 @@ target("phoenix")
         add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX", "UNICODE", "_UNICODE")
         add_defines("_WIN32_WINNT=0x0A00")
         add_syslinks("kernel32")
-        add_cxflags("/Zl", "/GS-", {force = true})
-        add_cxxflags("/GR-", "/Zc:threadSafeInit-", {force = true})
-        add_shflags("/NODEFAULTLIB", "/ENTRY:DllMain", "/INCREMENTAL:NO",
-            "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT", {force = true})
+        add_shflags("/INCREMENTAL:NO", "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT",
+            {force = true})
     elseif is_plat("linux") then
         set_toolchains("clang")
         add_files("src/platform/linux/*.cpp")
-        add_cxflags("-ffreestanding", "-fno-stack-protector", "-fvisibility=hidden",
-            {force = true})
-        add_cxxflags("-fno-rtti", "-fno-threadsafe-statics", {force = true})
-        add_shflags("-fuse-ld=lld", "-nostdlib", "-Wl,--no-undefined",
-            "-Wl,-z,relro,-z,now", {force = true})
+        add_syslinks("dl", "pthread")
     end
-
 target("phoenix-loader")
     set_kind("binary")
     set_default(is_plat("windows"))
+    add_includedirs("include")
+    add_deps("phoenix", {inherit = false})
 
     if is_plat("windows") then
         set_toolchains("clang-cl")
         set_toolset("ld", "lld-link")
         add_files("src/loader/windows/*.cpp")
-        add_includedirs("include")
         add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX", "UNICODE", "_UNICODE")
         add_defines("_WIN32_WINNT=0x0A00")
         add_syslinks("kernel32")
-        add_cxflags("/Zl", "/GS-", {force = true})
-        add_cxxflags("/GR-", "/Zc:threadSafeInit-", {force = true})
-        add_ldflags("/NODEFAULTLIB", "/ENTRY:loader_entry", "/SUBSYSTEM:CONSOLE",
-            "/INCREMENTAL:NO", "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT",
+        add_ldflags("/SUBSYSTEM:CONSOLE", "/INCREMENTAL:NO", "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT",
             {force = true})
     else
         set_enabled(false)

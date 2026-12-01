@@ -3,7 +3,12 @@
 #include <Windows.h>
 
 #include <TlHelp32.h>
+#include <cstring>
+#include <phoenix/api.h>
 
+#include "hooks/access_gate.h"
+#include "hooks/inline_hook.h"
+#include "platform/pattern.h"
 #include "platform/platform.h"
 
 namespace phoenix::platform
@@ -27,6 +32,7 @@ phoenix_status g_initialize_result = PHOENIX_STATUS_INITIALIZATION_IN_PROGRESS;
 HANDLE g_suspended_threads[kMaxSuspendedThreads];
 DWORD g_suspended_thread_ids[kMaxSuspendedThreads];
 unsigned int g_suspended_thread_count;
+hooks::InlineHook g_access_hook;
 
 bool image_range_is_valid(const ImageView &image, DWORD rva, ULONGLONG size)
 {
@@ -131,14 +137,8 @@ unsigned char *resolve_relative(const ImageView &image, unsigned char *instructi
         return nullptr;
     }
 
-    const unsigned char *encoded = instruction + displacement_offset;
-    const DWORD raw = static_cast<DWORD>(encoded[0]) | (static_cast<DWORD>(encoded[1]) << 8) |
-                      (static_cast<DWORD>(encoded[2]) << 16) |
-                      (static_cast<DWORD>(encoded[3]) << 24);
-    LONGLONG displacement = raw;
-    if ((raw & 0x80000000U) != 0) {
-        displacement -= 0x100000000LL;
-    }
+    LONG displacement;
+    std::memcpy(&displacement, instruction + displacement_offset, sizeof(displacement));
 
     const LONGLONG instruction_rva = instruction - image.base;
     const LONGLONG target_rva = instruction_rva + instruction_size + displacement;
@@ -154,16 +154,6 @@ unsigned char *resolve_call(const ImageView &image, unsigned char *instruction)
         return nullptr;
     }
     return resolve_relative(image, instruction, 1, 5);
-}
-
-bool string_equal(const char *actual, const char *expected, unsigned int size)
-{
-    for (unsigned int index = 0; index < size; ++index) {
-        if (actual[index] != expected[index]) {
-            return false;
-        }
-    }
-    return true;
 }
 
 bool has_suspended_thread(DWORD thread_id)
@@ -258,7 +248,7 @@ bool suspended_instruction_pointers_are_safe(const unsigned char *patch_at, unsi
     return true;
 }
 
-phoenix_status patch_access_gate()
+phoenix_status hook_access_gate()
 {
     ImageView image;
     if (!read_image_view(g_host_image, &image)) {
@@ -270,16 +260,11 @@ phoenix_status patch_access_gate()
     Pattern stub_pattern;
     Pattern anchor_reference_pattern;
     Pattern original_entry_pattern;
-    Pattern allowed_entry_pattern;
     if (!parse_pattern(kAccessFlowSignature, &flow_pattern) ||
         !parse_pattern(kAccessReadSignature, &read_pattern) ||
         !parse_pattern(kAccessStubSignature, &stub_pattern) ||
         !parse_pattern(kAnchorReferenceSignature, &anchor_reference_pattern) ||
-        !parse_pattern(kOriginalEntrySignature, &original_entry_pattern) ||
-        !parse_pattern(kAllowedEntrySignature, &allowed_entry_pattern) ||
-        !pattern_is_concrete(original_entry_pattern) ||
-        !pattern_is_concrete(allowed_entry_pattern) || original_entry_pattern.size != 3 ||
-        allowed_entry_pattern.size != original_entry_pattern.size) {
+        !parse_pattern(kOriginalEntrySignature, &original_entry_pattern)) {
         return PHOENIX_STATUS_PROFILE_MISMATCH;
     }
 
@@ -309,48 +294,34 @@ phoenix_status patch_access_gate()
 
     unsigned char *anchor = resolve_relative(image, anchor_reference, 3, 7);
     if (anchor == nullptr || !pointer_range_is_valid(image, anchor, sizeof(kAccessAnchor)) ||
-        !string_equal(reinterpret_cast<const char *>(anchor), kAccessAnchor,
-                      sizeof(kAccessAnchor))) {
+        std::memcmp(anchor, kAccessAnchor, sizeof(kAccessAnchor)) != 0) {
         return PHOENIX_STATUS_PROFILE_MISMATCH;
     }
 
-    const bool original = pattern_matches(read, original_entry_pattern);
-    const bool already_patched = pattern_matches(read, allowed_entry_pattern);
-    if (!original && !already_patched) {
+    if (!pattern_matches(read, original_entry_pattern) ||
+        !pointer_range_is_executable(image, read, hooks::InlineHook::kEntryBytes)) {
         return PHOENIX_STATUS_PROFILE_MISMATCH;
     }
-    if (already_patched) {
-        return PHOENIX_STATUS_OK;
+
+    if (!g_access_hook.prepare(read, reinterpret_cast<void *>(hooks::access_allowed))) {
+        return PHOENIX_STATUS_HOOK_FAILED;
     }
 
     if (!suspend_other_threads()) {
+        (void)g_access_hook.remove();
         return PHOENIX_STATUS_THREAD_QUIESCE_FAILED;
     }
-    if (!suspended_instruction_pointers_are_safe(read, allowed_entry_pattern.size)) {
+    if (!suspended_instruction_pointers_are_safe(read, hooks::InlineHook::kEntryBytes)) {
         resume_suspended_threads();
+        (void)g_access_hook.remove();
         return PHOENIX_STATUS_THREAD_QUIESCE_FAILED;
     }
 
-    DWORD old_protection = 0;
-    if (VirtualProtect(read, allowed_entry_pattern.size, PAGE_EXECUTE_READWRITE, &old_protection) ==
-        FALSE) {
-        resume_suspended_threads();
-        return PHOENIX_STATUS_PATCH_FAILED;
-    }
-
-    volatile unsigned char *patch = read;
-    for (unsigned int index = 0; index < allowed_entry_pattern.size; ++index) {
-        patch[index] = allowed_entry_pattern.bytes[index];
-    }
-    const BOOL flushed =
-        FlushInstructionCache(GetCurrentProcess(), read, allowed_entry_pattern.size);
-    DWORD ignored_protection = 0;
-    const BOOL restored =
-        VirtualProtect(read, allowed_entry_pattern.size, old_protection, &ignored_protection);
+    const bool installed = g_access_hook.enable();
     resume_suspended_threads();
-
-    if (flushed == FALSE || restored == FALSE) {
-        return PHOENIX_STATUS_PATCH_FAILED;
+    if (!installed) {
+        (void)g_access_hook.remove();
+        return PHOENIX_STATUS_HOOK_FAILED;
     }
     return PHOENIX_STATUS_OK;
 }
@@ -369,14 +340,41 @@ phoenix_status initialize() noexcept
         return PHOENIX_STATUS_INITIALIZATION_IN_PROGRESS;
     }
     if (state == 2) {
-        return g_initialize_result;
+        if (InterlockedCompareExchange(&g_initialize_state, 1, 2) != 2) {
+            return PHOENIX_STATUS_INITIALIZATION_IN_PROGRESS;
+        }
+        const auto result = g_initialize_result;
+        InterlockedExchange(&g_initialize_state, 2);
+        return result;
     }
 
-    g_initialize_result = patch_access_gate();
+    g_initialize_result = hook_access_gate();
     InterlockedExchange(&g_initialize_state, 2);
     return g_initialize_result;
 }
 
-void shutdown() noexcept {}
+void shutdown() noexcept
+{
+    if (InterlockedCompareExchange(&g_initialize_state, 1, 2) != 2) {
+        return;
+    }
+    if (g_access_hook.target() != nullptr) {
+        if (!suspend_other_threads()) {
+            InterlockedExchange(&g_initialize_state, 2);
+            return;
+        }
+        const bool safe = suspended_instruction_pointers_are_safe(
+            static_cast<const unsigned char *>(g_access_hook.target()),
+            hooks::InlineHook::kEntryBytes);
+        const bool removed = safe && g_access_hook.remove();
+        resume_suspended_threads();
+        if (!removed) {
+            InterlockedExchange(&g_initialize_state, 2);
+            return;
+        }
+    }
+    g_initialize_result = PHOENIX_STATUS_INITIALIZATION_IN_PROGRESS;
+    InterlockedExchange(&g_initialize_state, 0);
+}
 
 } // namespace phoenix::platform
