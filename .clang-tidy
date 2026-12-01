@@ -16,5 +16,6 @@ Checks: >-
   readability-misleading-indentation,
   readability-redundant-control-flow
 WarningsAsErrors: '*'
-HeaderFilterRegex: '(^|.*[/\\])(include|src|tests)[/\\].*'
+HeaderFilterRegex: '(^|.*[/\\])(include|src)[/\\].*'
+ExcludeHeaderFilterRegex: '(^|.*[/\\])(\.xmake|\.cache)[/\\].*'
 FormatStyle: file

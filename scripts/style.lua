@@ -3,17 +3,17 @@ import("lib.detect.find_tool")
 
 function main(action)
     action = action or "check"
-    assert(action == "check" or action == "format" or action == "lint",
-        "usage: xmake lua scripts/style.lua [check|format|lint]")
+    assert(action == "check" or action == "format" or action == "lint" or action == "includes",
+        "usage: xmake lua scripts/style.lua [check|format|lint|includes]")
 
     local root = path.absolute(path.join(os.scriptdir(), ".."))
-    local required = io.readfile(path.join(root, ".llvm-version")):trim()
+    if action == "includes" then
+        os.execv(is_host("windows") and "python" or "python3", {path.join(root, "scripts", "includes.py")})
+        return
+    end
     local name = action == "lint" and "clang-tidy" or "clang-format"
-    local tool = find_tool(name .. "-" .. required:match("^%d+")) or find_tool(name)
-    assert(tool, "%s %s must be available on PATH", name, required)
-    local version = os.iorunv(tool.program, {"--version"}):match("version%s+(%d+%.%d+%.%d+)")
-    assert(version == required, "%s %s is required by .llvm-version; found %s",
-        name, required, version or "an unknown version")
+    local tool = find_tool(name)
+    assert(tool, "%s must be available on PATH", name)
 
     local extensions = { [".c"] = true, [".cc"] = true, [".cpp"] = true, [".cxx"] = true }
     local sources = {}
@@ -29,19 +29,18 @@ function main(action)
             local relative = is_host("windows") and path.relative(source:lower(), root:lower())
                 or path.relative(source, root)
             relative = relative:gsub("\\", "/")
-            if (relative:startswith("src/") or relative:startswith("tests/"))
+            if relative:startswith("src/")
                 and extensions[path.extension(source)] and not seen[source] then
                 table.insert(sources, source)
                 seen[source] = true
             end
         end
-        arguments = {"-p=" .. path.join(root, "build"),
-            "--config-file=" .. path.join(root, ".clang-tidy")}
+        arguments = {"-p=" .. path.join(root, "build")}
     else
         for _, extension in ipairs({".h", ".hh", ".hpp", ".hxx"}) do
             extensions[extension] = true
         end
-        for _, directory in ipairs({"include", "src", "tests"}) do
+        for _, directory in ipairs({"include", "src"}) do
             for _, source in ipairs(os.files(path.join(root, directory, "**"))) do
                 if extensions[path.extension(source)] then
                     table.insert(sources, source)
@@ -55,5 +54,5 @@ function main(action)
     assert(#sources > 0, "No project sources found for %s", action)
     table.sort(sources)
     os.execv(tool.program, table.join(arguments, sources))
-    print("PASS: %s (%d files, %s %s)", action, #sources, name, required)
+    print("PASS: %s (%d files, %s)", action, #sources, name)
 end

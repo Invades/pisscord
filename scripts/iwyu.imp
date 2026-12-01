@@ -1,0 +1,6 @@
+[
+  # MSVC declares these in private CRT headers; the C++ headers re-export them.
+  {"symbol": ["memcmp", "private", "<cstring>", "public"]},
+  {"symbol": ["memcpy", "private", "<cstring>", "public"]},
+  {"symbol": ["wcslen", "private", "<cwchar>", "public"]}
+]
