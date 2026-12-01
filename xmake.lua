@@ -37,11 +37,11 @@ target("phoenix")
     elseif is_plat("linux") then
         set_toolchains("clang")
         add_files("src/platform/linux/*.cpp")
+        add_files("src/runtime/syscalls.cpp")
         add_syslinks("dl", "pthread")
     end
 target("phoenix-loader")
     set_kind("binary")
-    set_default(is_plat("windows"))
     add_includedirs("include")
     add_deps("phoenix", {inherit = false})
 
@@ -54,6 +54,9 @@ target("phoenix-loader")
         add_syslinks("kernel32")
         add_ldflags("/SUBSYSTEM:CONSOLE", "/INCREMENTAL:NO", "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT",
             {force = true})
-    else
-        set_enabled(false)
+    elseif is_plat("linux") then
+        set_toolchains("clang")
+        add_files("src/loader/linux/*.cpp", "src/runtime/syscalls.cpp")
+        add_includedirs("src")
+        add_syslinks("dl", "pthread")
     end

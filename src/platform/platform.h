@@ -7,6 +7,7 @@ namespace phoenix::platform
 {
 
 phoenix_status initialize() noexcept;
+void set_live_attach(bool enabled) noexcept;
 void shutdown() noexcept;
 
 #if defined(_WIN32)

@@ -12,6 +12,12 @@ phoenix_status PHOENIX_CALL phoenix_initialize(void)
     return phoenix::platform::initialize();
 }
 
+phoenix_status PHOENIX_CALL phoenix_initialize_attached(void)
+{
+    phoenix::platform::set_live_attach(true);
+    return phoenix::platform::initialize();
+}
+
 void PHOENIX_CALL phoenix_shutdown(void)
 {
     phoenix::platform::shutdown();

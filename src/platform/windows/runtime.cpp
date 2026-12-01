@@ -1,3 +1,5 @@
+#if defined(_WIN32)
+
 #include "platform/windows/runtime.h"
 
 #include <Windows.h>
@@ -353,6 +355,8 @@ phoenix_status initialize() noexcept
     return g_initialize_result;
 }
 
+void set_live_attach(bool) noexcept {}
+
 void shutdown() noexcept
 {
     if (InterlockedCompareExchange(&g_initialize_state, 1, 2) != 2) {
@@ -378,3 +382,5 @@ void shutdown() noexcept
 }
 
 } // namespace phoenix::platform
+
+#endif // defined(_WIN32)

@@ -1,3 +1,5 @@
+#if defined(_WIN32)
+
 #include <Windows.h>
 
 #include <TlHelp32.h>
@@ -897,3 +899,5 @@ int wmain(int argc, wchar_t **argv)
 {
     return run(argc, argv);
 }
+
+#endif // defined(_WIN32)

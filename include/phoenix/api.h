@@ -36,6 +36,8 @@ PHOENIX_API unsigned int PHOENIX_CALL phoenix_get_abi_version(void);
 
 PHOENIX_API phoenix_status PHOENIX_CALL phoenix_initialize(void);
 
+PHOENIX_API phoenix_status PHOENIX_CALL phoenix_initialize_attached(void);
+
 PHOENIX_API void PHOENIX_CALL phoenix_shutdown(void);
 
 #ifdef __cplusplus

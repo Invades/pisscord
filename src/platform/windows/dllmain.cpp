@@ -1,3 +1,5 @@
+#if defined(_WIN32)
+
 #include <Windows.h>
 
 #include <phoenix/api.h>
@@ -23,3 +25,5 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID)
     }
     return TRUE;
 }
+
+#endif // defined(_WIN32)
